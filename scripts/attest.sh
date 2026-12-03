@@ -58,8 +58,18 @@ fi
 home="$(mktemp -d)"
 trap 'rm -rf "${home:?}"' EXIT
 pass="$(openssl rand -hex 16)"
-printf '%s\n%s\n%s\n' "$ATTESTER_MNEMONIC" "$pass" "$pass" |
-  "$GNOKEY" add --recover -insecure-password-stdin -home "$home" attester >/dev/null 2>&1
+# Collapse whitespace: a pasted secret often ends with a newline, which
+# gnokey would read as the password.
+mnemonic="$(printf '%s' "$ATTESTER_MNEMONIC" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+printf '%s\n%s\n%s\n' "$mnemonic" "$pass" "$pass" |
+  "$GNOKEY" add --recover -insecure-password-stdin -home "$home" attester >/dev/null 2>&1 || true
+unset mnemonic
+att="$("$GNOKEY" list -home "$home" 2>/dev/null | grep -o 'g1[02-9ac-hj-np-z]\{38\}' | head -1 || true)"
+if [[ -z "$att" ]]; then
+  comment "The attester key could not be loaded. A maintainer needs to check the \`ATTESTER_MNEMONIC\` secret."
+  exit 1
+fi
+echo "attester: $att"
 
 out="$(printf '%s\n' "$pass" | "$GNOKEY" maketx call \
   -pkgpath "$PKG" -func Attest \
@@ -67,8 +77,9 @@ out="$(printf '%s\n' "$pass" | "$GNOKEY" maketx call \
   -gas-fee 2000000ugnot -gas-wanted 20000000 \
   -broadcast -chainid "$GNO_CHAIN_ID" -remote "$GNO_REMOTE" \
   -insecure-password-stdin -home "$home" attester 2>&1)" || {
-  echo "$out" | grep -v -i mnemonic | tail -20
-  comment "The attestation transaction failed. A maintainer will look at the run log."
+  echo "$out" | tail -20
+  why="$(grep -m1 -E 'Msg Traces|panic|error' -A1 <<<"$out" | tail -1 | cut -c1-300 || true)"
+  comment "The attestation transaction failed: \`${why:-unknown error}\`. Reopen this issue to retry."
   exit 1
 }
 hash="$(sed -n 's/^TX HASH:[[:space:]]*//p' <<<"$out" | head -1)"
