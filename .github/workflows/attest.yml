@@ -1,0 +1,62 @@
+# GitHub attester for Handlebar.
+#
+# A GitHub account proves it controls itself by opening an issue titled
+# "link <g1 address>". GitHub authenticates the issue author, so the author's
+# login and numeric id are trusted inputs. This job checks that the address
+# claimed "<login>@github" on-chain, then calls Attest on the realm.
+#
+# Untrusted text (the issue title) only reaches the script through env vars
+# and is matched against a strict regex before use.
+name: attest
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: attest # one tx at a time keeps the account sequence simple
+  cancel-in-progress: false
+
+jobs:
+  attest:
+    if: startsWith(github.event.issue.title, 'link ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.9"
+          cache: false
+
+      - name: Cache gnokey
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/gnokey
+          key: gnokey-v1.8.0-rc.1-${{ runner.os }}
+
+      - name: Install gnokey
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: go install github.com/gnolang/gno/gno.land/cmd/gnokey@v1.8.0-rc.1
+
+      - name: Attest
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          AUTHOR_LOGIN: ${{ github.event.issue.user.login }}
+          AUTHOR_ID: ${{ github.event.issue.user.id }}
+          AUTHOR_TYPE: ${{ github.event.issue.user.type }}
+          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ATTESTER_MNEMONIC: ${{ secrets.ATTESTER_MNEMONIC }}
+          GNO_REMOTE: ${{ vars.GNO_REMOTE || 'https://rpc.onyx.testnets.gno.land:443' }}
+          GNO_CHAIN_ID: ${{ vars.GNO_CHAIN_ID || 'onyx-1' }}
+          GNOWEB: ${{ vars.GNOWEB || 'https://onyx.testnets.gno.land' }}
+        run: bash scripts/attest.sh
